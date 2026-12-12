@@ -548,18 +548,14 @@ int DatetimeWidget::availableHeight() const
 
 bool DatetimeWidget::shouldUseSingleLine() const
 {
-    // 一行显示只在时尚模式下生效
-    if (!m_fashionMode) {
-        return false;
-    }
-
     const auto position = qApp->property(PROP_POSITION).value<Dock::Position>();
-    // 左/右任务栏受限的是宽度，并排显示只会把任务栏撑宽，因此只在上/下任务栏生效
+    // Left/right docks are limited by width; only top/bottom docks can show
+    // the time and the date next to each other.
     if (position != Dock::Top && position != Dock::Bottom) {
         return false;
     }
 
-    return availableHeight() <= SINGLE_LINE_MAX_AVAILABLE_HEIGHT;
+    return true;
 }
 
 /**

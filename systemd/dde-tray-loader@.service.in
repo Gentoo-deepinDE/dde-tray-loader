@@ -9,8 +9,8 @@ PartOf=dde-tray-loader.target
 After=dde-tray-loader.target
 # Match the former dock supervisor: one initial start and at most five crash
 # retries per dock lifetime. dde-shell@DDE.service resets this counter on start.
-StartLimitIntervalSec=infinity
-StartLimitBurst=6
+StartLimitIntervalSec=0
+StartLimitBurst=0
 
 [Service]
 Type=simple

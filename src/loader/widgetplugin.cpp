@@ -91,6 +91,9 @@ WidgetPlugin::WidgetPlugin(PluginsItemInterface* pluginsItemInterface, QObject *
     : QObject(parent)
     , m_pluginsItemInterface(pluginsItemInterface)
 {
+    connect(Plugin::PlatformInterfaceProxy::instance(), &Plugin::PlatformInterfaceProxy::displayModeChanged,
+            this, &WidgetPlugin::onDockDisplayModeChanged, Qt::QueuedConnection);
+
     QMetaObject::invokeMethod(this, [this](){
         m_pluginsItemInterface->init(this);
     });
@@ -117,14 +120,9 @@ void WidgetPlugin::itemAdded(PluginsItemInterface * const itemInter, const QStri
     qDebug() << "itemAdded:" << itemKey;
 
     m_itemAdded = true;
-    auto flag = getPluginFlags();
-    if (flag & Dock::Attribute_HasCard) {
-        // 卡片区只在时尚模式下存在，未开启时不创建卡片 surface，
-        // 免得白占一套 QtQuick 的渲染资源。任务栏会在插件 surface 创建后
-        // 下发 MSG_DOCK_FASHION_MODE，届时再按需创建。
-        if (m_fashionMode) {
-            createCardItemIfNeeded(itemInter);
-        }
+    const int flag = getPluginFlags();
+    if ((flag & Dock::Attribute_HasCard) && itemInter->displayMode() == Dock::Fashion) {
+        createCardItemIfNeeded(itemInter);
     }
 
     if (flag & Dock::Type_Quick) {
@@ -263,6 +261,25 @@ void WidgetPlugin::requestRefreshWindowVisible(PluginsItemInterface * const item
     Q_UNUSED(itemKey)
 }
 
+void WidgetPlugin::prepareAppletWindow(QWidget *appletWidget)
+{
+    if (!appletWidget)
+        return;
+
+    // Some plugins (for example Bluetooth) return an applet that is still a
+    // child of the plugin's item widget.  Set the attribute before reparenting,
+    // because setParent() may create the native window.  It must also be set
+    // before winId(): WA_TranslucentBackground selects the ARGB surface format
+    // and has no effect on an already-created native window (Qt 6.11).
+    appletWidget->setAttribute(Qt::WA_TranslucentBackground);
+    if (appletWidget->parentWidget())
+        appletWidget->setParent(nullptr);
+
+    // Create the top-level native window only after the surface format has
+    // been selected.
+    appletWidget->winId();
+}
+
 void WidgetPlugin::requestSetAppletVisible(PluginsItemInterface * const itemInter, const QString &itemKey, const bool visible)
 {
     QWidget* appletWidget = itemInter->itemPopupApplet(itemKey);
@@ -295,9 +312,7 @@ void WidgetPlugin::requestSetAppletVisible(PluginsItemInterface * const itemInte
             Plugin::PluginPopup::remove(appletWidget->windowHandle());
         }
 
-        appletWidget->winId();
-        appletWidget->setParent(nullptr);
-        appletWidget->setAttribute(Qt::WA_TranslucentBackground);
+        prepareAppletWindow(appletWidget);
 
         bool hasCreated = Plugin::PluginPopup::contains(appletWidget->windowHandle());
         auto pluginPopup = Plugin::PluginPopup::get(appletWidget->windowHandle());
@@ -373,19 +388,14 @@ void WidgetPlugin::onDockPositionChanged(uint32_t position)
     m_pluginsItemInterface->positionChanged(static_cast<Dock::Position>(position));
 }
 
-void WidgetPlugin::onDockDisplayModeChanged(uint32_t displayMode)
+void WidgetPlugin::onDockDisplayModeChanged()
 {
-    qApp->setProperty(PROP_DISPLAY_MODE, displayMode);
-    m_pluginsItemInterface->displayModeChanged(static_cast<Dock::DisplayMode>(displayMode));
+    m_pluginsItemInterface->displayModeChanged(m_pluginsItemInterface->displayMode());
+    updateCardSurface();
 }
 
 void WidgetPlugin::onDockEventMessageArrived(const QString &message)
 {
-    const QJsonObject msgObj = QJsonDocument::fromJson(message.toUtf8()).object();
-    if (msgObj.value(Dock::MSG_TYPE).toString() == Dock::MSG_DOCK_FASHION_MODE) {
-        setFashionMode(msgObj.value(Dock::MSG_DATA).toBool());
-    }
-
     auto pluginsItemInterfaceV2 = dynamic_cast<PluginsItemInterfaceV2 *>(m_pluginsItemInterface);
     if (!pluginsItemInterfaceV2)
         return;
@@ -433,31 +443,17 @@ bool WidgetPlugin::eventFilter(QObject *watched, QEvent *event)
     return QObject::eventFilter(watched, event);
 }
 
-void WidgetPlugin::setFashionMode(bool fashionMode)
+void WidgetPlugin::updateCardSurface()
 {
-    if (m_fashionMode == fashionMode) {
+    // An item may be added later when the plugin becomes available.
+    if (!m_itemAdded || !(getPluginFlags() & Dock::Attribute_HasCard)) {
         return;
     }
 
-    m_fashionMode = fashionMode;
-
-    if (!(getPluginFlags() & Dock::Attribute_HasCard)) {
-        return;
-    }
-
-    // 退出时尚模式时把卡片收起来，任务栏侧的 surface 随之销毁；
-    // 重新进入时 createCardItemIfNeeded() 会重建绑定再显示。
-    if (!m_fashionMode) {
-        if (m_cardItem) {
-            m_cardItem->hide();
-        }
-        return;
-    }
-
-    // 插件项还没添加（例如音乐插件此时没有播放器）时不建卡片，
-    // 等 itemAdded() 时再按当前模式创建。
-    if (m_itemAdded) {
+    if (m_pluginsItemInterface->displayMode() == Dock::Fashion) {
         createCardItemIfNeeded(m_pluginsItemInterface);
+    } else if (m_cardItem) {
+        m_cardItem->hide();
     }
 }
 
@@ -538,6 +534,8 @@ bool WidgetPlugin::bindCardPluginSurface(PluginsItemInterface *itemInter)
     }
 
     connect(plugin, &Plugin::EmbedPlugin::dockColorThemeChanged, this, &WidgetPlugin::onDockColorThemeChanged, Qt::UniqueConnection);
+    // Forward Dock messages such as panel size to plugins that only have a card surface.
+    connect(plugin, &Plugin::EmbedPlugin::eventMessage, this, &WidgetPlugin::onDockEventMessageArrived, Qt::UniqueConnection);
     connect(plugin, &Plugin::EmbedPlugin::eventGeometry, m_cardItem, [this](const QRect &geometry) {
         if (m_cardItem) {
             m_cardItem->resize(geometry.size());

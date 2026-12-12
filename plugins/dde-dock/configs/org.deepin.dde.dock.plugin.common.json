@@ -8,7 +8,8 @@
                 "show-desktop",
                 "battery",
                 "shutdown",
-                "datetime"
+                "datetime",
+                "system-monitor"
             ],
             "serial": 0,
             "flags": [],
@@ -20,7 +21,7 @@
             "visibility": "public"
         },
         "pluginsOrder": {
-            "value": "{\"2\": [\"dde-tray\", \"network-item-key\", \"dde-quick-panel\", \"AiAssistant\", \"notifications\", \"power\", \"shutdown\"], \"3\": [ \"show-desktop\", \"multitasking\" ], \"7\": [ \"datetime\", \"trash\" ] }",
+            "value": "{\"2\":[\"dde-tray\",\"network-item-key\",\"dde-quick-panel\",\"AiAssistant\",\"notifications\",\"power\",\"shutdown\"],\"3\":[\"show-desktop\",\"multitasking\",\"system-monitor\"],\"7\":[\"datetime\",\"trash\"]}",
             "serial": 0,
             "flags": [],
             "name": "Plguins order",

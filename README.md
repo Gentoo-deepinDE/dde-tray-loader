@@ -1,18 +1,15 @@
-# dde-tray-loader packaging source snapshot
+# dde-tray-loader
 
-This repository is not the upstream `dde-tray-loader` project.  It is the
-build-ready source snapshot shared by the Gentoo DDE overlay and the Ubuntu
-`ubuntu-deepinde` PPA.
+Shared, distribution-neutral source snapshot for the two packaging targets:
 
-- Upstream: https://github.com/linuxdeepin/dde-tray-loader
-- Version: 6.2.2 (kept because its tray/datetime/system-tray plugins work
-  with the DDE 6.3 shell)
-- The overlay's applet-size fallback patch is already merged.
+- Gentoo overlay: https://github.com/Gentoo-deepinDE/dde-overlay
+- Ubuntu 26.04 packaging: https://github.com/Gentoo-deepinDE/ubuntu-dde
 
-Patches are maintained in
-https://github.com/Gentoo-deepinDE/dde-overlay
-(`dde-base/dde-tray-loader/files/`).  The overlay ebuild and the Ubuntu
-package pull this repository's tag directly; they do not apply patches at
-build time.
+The overlay is the source of truth for versions, patches and build
+decisions.  This tree contains the build-ready source without Debian
+packaging; the `debian/` directory lives in
+`ubuntu-dde/packages/dde-tray-loader`.  Upstream README files are kept as
+`README.upstream*.md`.
 
-Ubuntu packaging: https://github.com/Gentoo-deepinDE/ubuntu-dde
+Upstream: https://github.com/linuxdeepin/dde-tray-loader
+Snapshot: 6.3.0
