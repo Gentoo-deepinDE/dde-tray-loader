@@ -12,4 +12,4 @@ packaging; the `debian/` directory lives in
 `README.upstream*.md`.
 
 Upstream: https://github.com/linuxdeepin/dde-tray-loader
-Snapshot: 6.3.0
+Snapshot: 6.3.1

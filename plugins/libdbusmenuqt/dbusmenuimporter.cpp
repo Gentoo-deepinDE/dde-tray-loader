@@ -24,6 +24,8 @@
 #include <QWidgetAction>
 #include <QLoggingCategory>
 
+#include <functional>
+
 // Local
 #include "dbusmenushortcut_p.h"
 #include "dbusmenutypes_p.h"
@@ -85,7 +87,7 @@ public:
 
     QDBusPendingCallWatcher *refresh(int id)
     {
-        auto call = m_interface->GetLayout(id, 1, QStringList());
+        auto call = m_interface->GetLayout(id, -1, QStringList());
         QDBusPendingCallWatcher *watcher = new QDBusPendingCallWatcher(call, q);
         watcher->setProperty(DBUSMENU_PROPERTY_ID, id);
         QObject::connect(watcher, &QDBusPendingCallWatcher::finished, q, &DBusMenuImporter::slotGetLayoutFinished);
@@ -397,63 +399,161 @@ void DBusMenuImporter::slotGetLayoutFinished(QDBusPendingCallWatcher *watcher)
         return;
     }
 
-    // remove outdated actions
-    QSet<int> newDBusMenuItemIds;
-    newDBusMenuItemIds.reserve(rootItem.children.count());
-    for (const DBusMenuLayoutItem &item : std::as_const(rootItem.children)) {
-        newDBusMenuItemIds << item.id;
-    }
-    for (QAction *action : menu->actions()) {
-        int id = action->property(DBUSMENU_PROPERTY_ID).toInt();
-        if (!newDBusMenuItemIds.contains(id)) {
-            // Not calling removeAction() as QMenu will immediately close when it becomes empty,
-            // which can happen when an application completely reloads this menu.
-            // When the action is deleted deferred, it is removed from the menu.
-            action->deleteLater();
-            if (action->menu()) {
-                action->menu()->deleteLater();
+    QList<QMenu *> populatedSubmenus;
+
+    // Populate the whole returned layout tree. GetLayout(0, -1) returns the
+    // nested children of submenus as well, so populate those submenus here
+    // immediately instead of waiting for their own asynchronous GetLayout
+    // when the pointer first hovers the parent action. The latter left the
+    // submenu empty at Qt's QMenu::popup() time and made it impossible to
+    // open (or caused an empty/blank submenu) on the first try.
+    //
+    // Some exporters (QQ, nm-applet, ...) regenerate every action id when the
+    // menu layout is updated. Matching existing actions by position/label when
+    // the id is no longer known keeps the QAction and QMenu objects (and hence
+    // an open submenu) alive across such refreshes, updating their stored id
+    // in place instead of destroying and recreating the whole menu.
+    std::function<void(QMenu *, const DBusMenuLayoutItem &)> populateMenu;
+    populateMenu = [this, &populateMenu, &populatedSubmenus](QMenu *targetMenu,
+                                                             const DBusMenuLayoutItem &layout) {
+        const QList<QAction *> oldActions = targetMenu->actions();
+        QSet<QAction *> reusedOldActions;
+        QList<QAction *> desiredActions;
+        desiredActions.reserve(layout.children.count());
+
+        auto actionRoleMatches = [](QAction *action, const DBusMenuLayoutItem &item) {
+            const bool isSeparator = item.properties.value(QStringLiteral("type")).toString() == QLatin1String("separator");
+            const bool hasSubMenu = item.properties.value(QStringLiteral("children-display")).toString() == QLatin1String("submenu");
+            return action->isSeparator() == isSeparator && (action->menu() != nullptr) == hasSubMenu;
+        };
+        auto actionTextMatches = [](QAction *action, const DBusMenuLayoutItem &item) {
+            const QString label = swapMnemonicChar(item.properties.value(QStringLiteral("label")).toString(), u'_', u'&');
+            return action->text() == label;
+        };
+
+        for (const DBusMenuLayoutItem &dbusMenuItem : std::as_const(layout.children)) {
+            QAction *action = nullptr;
+            const auto it = d->m_actionForId.constFind(dbusMenuItem.id);
+            if (it != d->m_actionForId.constEnd()) {
+                QAction *candidate = *it;
+                if (oldActions.contains(candidate) && !reusedOldActions.contains(candidate))
+                    action = candidate;
             }
-            d->m_actionForId.remove(id);
+
+            if (!action) {
+                // Id changed (or this is a brand new item): reuse an existing
+                // action at the same position when its role matches.
+                const int index = desiredActions.count();
+                if (index < oldActions.count()) {
+                    QAction *candidate = oldActions.at(index);
+                    if (!reusedOldActions.contains(candidate) && actionRoleMatches(candidate, dbusMenuItem))
+                        action = candidate;
+                }
+            }
+            if (!action) {
+                // Try matching by label among the remaining old actions.
+                for (QAction *candidate : oldActions) {
+                    if (!reusedOldActions.contains(candidate)
+                        && actionRoleMatches(candidate, dbusMenuItem)
+                        && actionTextMatches(candidate, dbusMenuItem)) {
+                        action = candidate;
+                        break;
+                    }
+                }
+            }
+
+            if (!action) {
+                const int id = dbusMenuItem.id;
+                action = d->createAction(id, dbusMenuItem.properties, targetMenu);
+                d->m_actionForId.insert(id, action);
+
+                connect(action, &QObject::destroyed, this, [this, action]() {
+                    const int id = action->property(DBUSMENU_PROPERTY_ID).toInt();
+                    if (d->m_actionForId.value(id) == action)
+                        d->m_actionForId.remove(id);
+                });
+
+                connect(action, &QAction::triggered, this, [this, action]() {
+                    sendClickedEvent(action->property(DBUSMENU_PROPERTY_ID).toInt());
+                });
+
+                if (QMenu *menuAction = action->menu()) {
+                    connect(menuAction, &QMenu::aboutToShow, this, &DBusMenuImporter::slotMenuAboutToShow, Qt::UniqueConnection);
+                }
+                connect(targetMenu, &QMenu::aboutToHide, this, &DBusMenuImporter::slotMenuAboutToHide, Qt::UniqueConnection);
+
+                targetMenu->addAction(action);
+            } else {
+                reusedOldActions.insert(action);
+                const int oldId = action->property(DBUSMENU_PROPERTY_ID).toInt();
+                if (oldId != dbusMenuItem.id) {
+                    if (oldId && d->m_actionForId.value(oldId) == action)
+                        d->m_actionForId.remove(oldId);
+                    action->setProperty(DBUSMENU_PROPERTY_ID, dbusMenuItem.id);
+                    d->m_actionForId.insert(dbusMenuItem.id, action);
+                }
+                QStringList filteredKeys = dbusMenuItem.properties.keys();
+                filteredKeys.removeOne(QStringLiteral("type"));
+                filteredKeys.removeOne(QStringLiteral("toggle-type"));
+                filteredKeys.removeOne(QStringLiteral("children-display"));
+                d->updateAction(action, dbusMenuItem.properties, filteredKeys);
+            }
+
+            desiredActions.append(action);
+
+            if (QMenu *subMenu = action->menu()) {
+                populateMenu(subMenu, dbusMenuItem);
+                if (!subMenu->actions().isEmpty() && !populatedSubmenus.contains(subMenu))
+                    populatedSubmenus.append(subMenu);
+            }
         }
-    }
 
-    // insert or update new actions into our menu
-    for (const DBusMenuLayoutItem &dbusMenuItem : std::as_const(rootItem.children)) {
-        DBusMenuImporterPrivate::ActionForId::Iterator it = d->m_actionForId.find(dbusMenuItem.id);
-        QAction *action = nullptr;
-        if (it == d->m_actionForId.end()) {
-            int id = dbusMenuItem.id;
-            action = d->createAction(id, dbusMenuItem.properties, menu);
-            d->m_actionForId.insert(id, action);
-
-            connect(action, &QObject::destroyed, this, [this, id]() {
+        // Remove actions that disappeared from this menu.
+        for (QAction *action : oldActions) {
+            if (reusedOldActions.contains(action))
+                continue;
+            const int id = action->property(DBUSMENU_PROPERTY_ID).toInt();
+            if (id && d->m_actionForId.value(id) == action)
                 d->m_actionForId.remove(id);
-            });
-
-            connect(action, &QAction::triggered, this, [id, this]() {
-                sendClickedEvent(id);
-            });
-
-            if (QMenu *menuAction = action->menu()) {
-                connect(menuAction, &QMenu::aboutToShow, this, &DBusMenuImporter::slotMenuAboutToShow, Qt::UniqueConnection);
-            }
-            connect(menu, &QMenu::aboutToHide, this, &DBusMenuImporter::slotMenuAboutToHide, Qt::UniqueConnection);
-
-            menu->addAction(action);
-        } else {
-            action = *it;
-            QStringList filteredKeys = dbusMenuItem.properties.keys();
-            filteredKeys.removeOne(QStringLiteral("type"));
-            filteredKeys.removeOne(QStringLiteral("toggle-type"));
-            filteredKeys.removeOne(QStringLiteral("children-display"));
-            d->updateAction(*it, dbusMenuItem.properties, filteredKeys);
-            // Move the action to the tail so we can keep the order same as the dbus request.
-            menu->removeAction(action);
-            menu->addAction(action);
+            action->deleteLater();
+            if (action->menu())
+                action->menu()->deleteLater();
         }
-    }
+
+        // Keep the declared order. The common refresh keeps the same order,
+        // in which case nothing is touched and an open submenu stays open.
+        if (targetMenu->actions() != desiredActions) {
+            QAction *protectedAction = targetMenu->activeAction();
+            for (QAction *action : std::as_const(desiredActions)) {
+                if (action->menu() && action->menu()->isVisible())
+                    protectedAction = action;
+            }
+            for (int i = 0; i < desiredActions.count(); ++i) {
+                QAction *action = desiredActions.at(i);
+                if (action == protectedAction)
+                    continue;
+                const QList<QAction *> currentActions = targetMenu->actions();
+                const int currentIndex = currentActions.indexOf(action);
+                if (currentIndex == i)
+                    continue;
+                QAction *before = nullptr;
+                for (int j = i + 1; j < desiredActions.count(); ++j) {
+                    if (currentActions.contains(desiredActions.at(j))) {
+                        before = desiredActions.at(j);
+                        break;
+                    }
+                }
+                targetMenu->removeAction(action);
+                targetMenu->insertAction(before, action);
+            }
+        }
+    };
+
+    populateMenu(menu, rootItem);
 
     Q_EMIT menuUpdated(menu);
+    for (QMenu *subMenu : std::as_const(populatedSubmenus))
+        Q_EMIT menuUpdated(subMenu);
 }
 
 void DBusMenuImporter::sendClickedEvent(int id)

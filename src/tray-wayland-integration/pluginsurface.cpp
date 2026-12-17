@@ -10,6 +10,8 @@
 
 #include <QTimer>
 #include <QApplication>
+#include <QCoreApplication>
+#include <QMenu>
 #include <QWidget>
 #include <QEvent>
 #include <QtWaylandClient/private/qwaylandwindow_p.h>
@@ -207,6 +209,25 @@ void PluginPopupSurface::plugin_popup_close()
             }
         }
 
+        if (auto *menu = qobject_cast<QMenu *>(popupWidget)) {
+            // Retract the topmost submenu of this menu chain cleanly through
+            // QMenu's own close path so the parent menu drops its highlight and
+            // the submenu can be opened again later.
+            QMenu *submenu = menu;
+            QMenu *parentMenu = qobject_cast<QMenu *>(submenu->parentWidget());
+            while (parentMenu) {
+                QMenu *grandParent = qobject_cast<QMenu *>(parentMenu->parentWidget());
+                if (!grandParent)
+                    break;
+                submenu = parentMenu;
+                parentMenu = grandParent;
+            }
+            if (parentMenu && submenu->isVisible()) {
+                parentMenu->setActiveAction(nullptr);
+                submenu->close();
+                return;
+            }
+        }
         if (popupWidget) {
             popupWidget->hide();
         }
