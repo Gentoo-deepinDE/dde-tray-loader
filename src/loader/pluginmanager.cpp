@@ -68,20 +68,6 @@ void PluginManager::loadPlugin(const QString &pluginFilePath)
 {
     QElapsedTimer timer;
     timer.start();
-    QStringList blacklistedPluginPaths;
-    // TODO: use dconfig for this purpose.
-    if (qgetenv("XDG_SESSION_TYPE") == "wayland") {
-        blacklistedPluginPaths.append(QStringList{
-            "libeye-comfort-mode.so",
-        });
-    }
-    for (const QString &path : blacklistedPluginPaths) {
-        if (pluginFilePath.endsWith(path)) {
-            qDebug() << "Skipping blacklisted plugin:" << pluginFilePath;
-            return;
-        }
-    }
-
     auto *pluginLoader = new QPluginLoader(pluginFilePath, this);
     const QJsonObject &meta = pluginLoader->metaData().value("MetaData").toObject();
     const QString &pluginApi = meta.value("api").toString();
