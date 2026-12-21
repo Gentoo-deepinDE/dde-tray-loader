@@ -121,7 +121,7 @@ void WidgetPlugin::itemAdded(PluginsItemInterface * const itemInter, const QStri
 
     m_itemAdded = true;
     const int flag = getPluginFlags();
-    if ((flag & Dock::Attribute_HasCard) && itemInter->displayMode() == Dock::Fashion) {
+    if (flag & Dock::Attribute_HasCard) {
         createCardItemIfNeeded(itemInter);
     }
 
@@ -450,11 +450,7 @@ void WidgetPlugin::updateCardSurface()
         return;
     }
 
-    if (m_pluginsItemInterface->displayMode() == Dock::Fashion) {
-        createCardItemIfNeeded(m_pluginsItemInterface);
-    } else if (m_cardItem) {
-        m_cardItem->hide();
-    }
+    createCardItemIfNeeded(m_pluginsItemInterface);
 }
 
 Plugin::EmbedPlugin* WidgetPlugin::getPlugin(QWidget* widget)
